@@ -390,28 +390,57 @@ async function nativePermission(ask){
 let syncing = Promise.resolve();
 function syncNotifications(){ syncing = syncing.then(doSync).catch(() => {}); return syncing; }
 let appVisible = true;   // in der Android-App: true, solange die App im Vordergrund ist
+const notifId = t => Math.floor(t / 60000) % 2000000000;
+const QUIET_MS = 75000;
+const quieted = new Set();  // so knapp vor einem Test wird die Benachrichtigung bei offener App gestrichen
+/* Die Benachrichtigungen bleiben IMMER eingeplant (7 Tage), auch während die App offen ist.
+   Wird die App plötzlich beendet, gehen sie so nicht verloren. Nur der eine Test, der gerade
+   bei offener App fällig wird, bekommt keine Benachrichtigung (siehe quietGuard). */
 async function doSync(){
   if(!LN) return;
   const pending = await LN.getPending().catch(() => ({notifications:[]}));
   if(pending.notifications && pending.notifications.length) await LN.cancel({notifications: pending.notifications.map(n => ({id:n.id}))});
-  if(appVisible) return;   // App offen: keine Benachrichtigungen – werden beim Verlassen wieder eingeplant
   if(!db.settings.notify || !db.words.length) return;
   if(await nativePermission(false) !== 'granted') return;
   const now = Date.now(), list = [];
   for(let o = 0; o < 7; o++){
     const p = planFor(o);
-    p.times.filter(t => t > now && !p.done.includes(t)).forEach(t => list.push(t));
+    p.times.filter(t => t > now && !p.done.includes(t)).forEach(t => { if(appVisible && t - now <= QUIET_MS) quieted.add(t); else list.push(t); });
   }
   if(db.snoozeAt && db.snoozeAt > now) list.push(db.snoozeAt);
   save();
   const n = Math.min(db.settings.perTest, db.words.length);
   await LN.schedule({ notifications: list.map(t => ({
-    id: Math.floor(t / 60000) % 2000000000,
+    id: notifId(t),
     title: 'Spontan-Test! Weißt du’s noch?',
     body: `${n} Wörter warten auf dich – dauert ca. 1 Minute.`,
     schedule: { at: new Date(t), allowWhileIdle: true },
     extra: { quiz: true }
   })) });
+}
+/* App offen: kurz bevor ein Test fällig wird, nur DIESE Benachrichtigung streichen */
+async function quietGuard(){
+  if(!LN || !appVisible || document.hidden) return;
+  const now = Date.now(), sc = S();
+  for(const t of sc.times){
+    if(t > now && t - now <= QUIET_MS && !sc.done.includes(t) && !quieted.has(t)){
+      quieted.add(t);
+      try{ await LN.cancel({ notifications:[{ id:notifId(t) }] }); }catch(e){}
+    }
+  }
+}
+/* App geht in den Hintergrund, bevor der gestrichene Test fällig war: nur diesen wieder einplanen */
+async function restoreQuieted(){
+  if(!LN || !db.settings.notify) return;
+  const now = Date.now(), back = [...quieted].filter(t => t > now + 5000);
+  if(!back.length) return;
+  back.forEach(t => quieted.delete(t));
+  const n = Math.min(db.settings.perTest, db.words.length);
+  try{ await LN.schedule({ notifications: back.map(t => ({ id:notifId(t), title:'Spontan-Test! Weißt du’s noch?', body:`${n} Wörter warten auf dich – dauert ca. 1 Minute.`, schedule:{ at:new Date(t), allowWhileIdle:true }, extra:{ quiz:true } })) }); }catch(e){}
+}
+async function checkExact(){
+  if(!LN || !LN.checkExactNotificationSetting) return;
+  try{ const r = await LN.checkExactNotificationSetting(); ui.exact = r && r.exact_alarm; }catch(e){}
 }
 
 /* ============ UI-Zustand ============ */
@@ -699,6 +728,9 @@ settings(){
   <div class="card" style="padding:6px 18px">
     <div class="setrow" style="flex-direction:column;align-items:stretch;gap:10px"><div><p style="font-weight:600">Zeitfenster</p><p class="small muted">Tests nur in dieser Zeit</p></div>
       <div class="timegrid"><label for="tStart">Von<input class="timein" type="time" id="tStart" value="${esc(s.start)}"></label><label for="tEnd">Bis<input class="timein" type="time" id="tEnd" value="${esc(s.end)}"></label></div></div>
+    ${NATIVE && s.notify && ui.exact && ui.exact !== 'granted' ? `<div class="setrow" style="flex-direction:column;align-items:stretch;gap:10px">
+      <div><p style="font-weight:600">Genaue Uhrzeit</p><p class="small muted" style="line-height:1.45">Android erlaubt der App gerade keine genauen Wecker – Spontan-Tests können sich dann verspäten.</p></div>
+      <button class="btn line" style="height:44px" data-act="exactAllow">Genaue Uhrzeit erlauben</button></div>` : ''}
     <div class="setrow"><div><p style="font-weight:600">Benachrichtigungen</p><p class="small muted">${notifState || notifHint}</p></div>
       <button class="switch" aria-label="Benachrichtigungen" aria-pressed="${!!s.notify && !notifState}" data-act="notify" ${notifState?'disabled':''}><span></span></button></div>
     <div class="setrow"><div><p style="font-weight:600">Heutige Zeiten neu würfeln</p><p class="small muted">${open === 1 ? 'Heute noch 1 Test offen' : `Heute noch ${open} Tests offen`}</p></div>
@@ -1581,6 +1613,7 @@ const ACT = {
   updOpen: () => showUpdateModal(),
   updLater: () => { ui.updState = null; closeModal(); },
   updInstall: () => startInstall(),
+  exactAllow: async () => { try{ await LN.changeExactNotificationSetting(); }catch(e){ toast('Einstellung konnte nicht geöffnet werden'); } },
   updPerm: async () => { try{ await UPD.openInstallSettings(); }catch(_){} },
   updRetryInstall: () => doInstall(),
   quizClose: () => { if(history.state && history.state.quiz) history.back(); else closeQuiz(); }
@@ -1864,7 +1897,7 @@ document.addEventListener('contextmenu', e => { if(e.target.closest('[data-lp]')
 history.replaceState({screen:'home'}, '');
 ensureSchedule();
 render();
-setInterval(checkDue, 30000);
+setInterval(() => { quietGuard(); checkDue(); }, 20000);
 document.addEventListener('visibilitychange', () => { if(!document.hidden){ checkDue(); if(!ui.quiz) render(); } });
 setTimeout(checkDue, 1500);
 processQueue();
@@ -1877,8 +1910,16 @@ if(NATIVE){
       const p = await nativePermission(true); ui.perm = p;
       db.settings.notify = p === 'granted'; save();
     } else ui.perm = await nativePermission(false);
-    syncNotifications();
+    await checkExact();
+    syncNotifications(); quietGuard();
+    if(ui.screen === 'settings' && !ui.quiz && !ui.cards) render();
   })();
+  if(LN) LN.addListener('localNotificationReceived', n => {
+    if(appVisible && !document.hidden && n && n.extra && n.extra.quiz){
+      (LN.removeDeliveredNotificationsById ? LN.removeDeliveredNotificationsById({ ids:[n.id] }) : LN.removeDeliveredNotifications({ notifications:[n] })).catch(() => {});
+      checkDue();
+    }
+  });
   if(LN) LN.addListener('localNotificationActionPerformed', a => {
     if(a && a.notification && a.notification.extra && a.notification.extra.quiz && !ui.quiz && !ui.cards){ checkDue(); startQuiz(); }
   });
@@ -1890,10 +1931,13 @@ if(NATIVE){
       else if(ui.screen !== 'home') go('home');
       else APP.exitApp();
     });
-    APP.addListener('pause', () => { ui.pausedAt = Date.now(); appVisible = false; syncNotifications(); });
-    APP.addListener('resume', () => {
+    APP.addListener('pause', () => { ui.pausedAt = Date.now(); appVisible = false; restoreQuieted(); });
+    APP.addListener('resume', async () => {
       appVisible = true;
-      checkDue(); syncNotifications(); resumeInstall();
+      checkDue(); resumeInstall();
+      const ex = ui.exact; await checkExact();
+      syncNotifications(); quietGuard();
+      if(ex !== ui.exact && ui.screen === 'settings' && !ui.quiz && !ui.cards && ui.modal == null) render();
       if(ui.pausedAt && Date.now() - ui.pausedAt >= AWAY_MIN * 60000) countOpen();
       ui.pausedAt = 0;
       if(!ui.quiz && !ui.cards && ui.modal !== 'update' && ui.modal !== 'share' && ui.modal !== 'backup') render();
