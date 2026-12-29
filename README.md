@@ -14,13 +14,13 @@ Eine Android-App zum Lernen englischer Vokabeln. Über den Tag verteilt fragt si
 2. Datei öffnen. Beim ersten Mal fragt Android, ob der Browser bzw. Dateimanager Apps installieren darf: erlauben.
 3. Beim ersten Start „Benachrichtigungen erlauben“ bestätigen.
 
-**Updates:** Jeder Push auf `main` (oder `android-app`) baut automatisch eine neue Version. Die neue APK installiert sich einfach über die alte, deine Vokabeln bleiben erhalten.
+**Updates:** Eine neue Version entsteht nur auf Zuruf: *Actions → Android-APK bauen → Run workflow*. Ein Push oder Merge auf `main` veröffentlicht nichts. Die neue APK installiert sich einfach über die alte, deine Vokabeln bleiben erhalten.
 
 **Update-Prüfung:** Die App schaut alle paar Stunden (und unter *Einstellungen → App → Nach Updates suchen*) nach, ob es ein neueres Release gibt. Wenn ja, zeigt sie auf der Startseite „Neue Version verfügbar“ mit einem Download-Button. Weil das Repo privat ist, braucht die App dafür einen Lese-Zugang:
 
 1. Auf GitHub unter *Settings → Developer settings → Personal access tokens → Fine-grained tokens* einen Token anlegen: nur Repository `vocab`, Berechtigung *Contents: Read-only*.
 2. Im Repo unter *Settings → Secrets and variables → Actions* ein Secret `UPDATE_TOKEN` mit diesem Token anlegen.
-3. Einmal neu bauen (Push oder *Actions → Android-APK bauen → Run workflow*).
+3. Einmal neu bauen (*Actions → Android-APK bauen → Run workflow*).
 
 Der Token steckt dann in der APK und kann nur dieses Repo lesen. Ist das Repo öffentlich, braucht es keinen Token, und der Button lädt die APK direkt herunter.
 
@@ -33,7 +33,7 @@ Der Token steckt dann in der APK und kann nur dieses Repo lesen. Ist das Repo ö
 | `www/` | die App selbst (eine HTML-Datei, läuft auch im Browser) |
 | `android/` | Android-Projekt (Capacitor 8) |
 | `capacitor.config.json` | App-Name, ID, Benachrichtigungs-Icon |
-| `.github/workflows/android.yml` | baut die APK bei jedem Push und hängt sie an ein Release |
+| `.github/workflows/android.yml` | baut die APK auf Zuruf und hängt sie an ein Release |
 | `BACKLOG.md` | besprochene, noch offene Ideen |
 
 Signiert wird mit einem eigenen Schlüssel, der **nicht** im Repo liegt, sondern in zwei GitHub Secrets (*Settings → Secrets and variables → Actions*):
