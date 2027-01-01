@@ -1,18 +1,25 @@
 name: Android-APK bauen
 
+# Nur auf Zuruf: Der Besitzer sagt „release“, dann Actions → Android-APK bauen → Run workflow (Branch main).
+# Ein Push oder Merge auf main veröffentlicht nichts.
 on:
-  push:
-    branches: [main, android-app]
   workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -64,9 +71,11 @@ jobs:
           name: Vokabeln-APK
           path: Vokabeln-*.apk
 
-      - name: Release-Text aus der Commit-Beschreibung
+      - name: Release-Text aus allen Commits seit dem letzten Release
         run: |
-          git log -1 --pretty=%B | grep -v -E '^(Co-Authored-By|Claude-Session):' > release-notes.md
+          LETZTER=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          if [ -n "$LETZTER" ]; then BEREICH="$LETZTER..HEAD"; else BEREICH="-1"; fi
+          git log --no-merges --reverse --pretty=%B "$BEREICH" | grep -v -E '^(Co-Authored-By|Claude-Session):' > release-notes.md || true
           printf '\n---\nAPK am Handy herunterladen und öffnen – oder in der App unter Einstellungen → „Nach Updates suchen“. Updates installieren sich über die alte Version, deine Vokabeln bleiben erhalten.\n' >> release-notes.md
           cat release-notes.md
 
